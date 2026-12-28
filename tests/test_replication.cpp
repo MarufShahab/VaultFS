@@ -1,10 +1,11 @@
 #include "FileSystem.h"
 #include "ReplicaStore.h"
-#include <cassert>
 #include <chrono>
 #include <filesystem>
 #include <iostream>
 #include <string>
+
+#define CHECK(expr) do { if (!(expr)) { std::cerr << "FAIL " << __LINE__ << ": " #expr "\n"; return 1; } } while (0)
 
 int main() {
     namespace fsys=std::filesystem;
@@ -17,39 +18,39 @@ int main() {
     const std::string content(18000,'Q'); // 5 data blocks, exercises single-indirect pointers
     {
         VirtualDisk a(p1),b(p2),c(p3);
-        assert(a.create() && a.open());
+        CHECK(a.create() && a.open());
         ReplicaStore store(a,b,c);
         FileSystem files(a,&store);
-        assert(files.format());
-        assert(store.initialize(true));
-        assert(store.isFresh());
-        assert(files.bootstrapReplicas());
-        assert(files.createFile("test.txt"));
-        assert(files.writeFile("test.txt",content));
+        CHECK(files.format());
+        CHECK(store.initialize(true));
+        CHECK(store.isFresh());
+        CHECK(files.bootstrapReplicas());
+        CHECK(files.createFile("test.txt"));
+        CHECK(files.writeFile("test.txt",content));
         std::string result;
-        assert(files.readFile("test.txt",result) && result==content);
-        assert(files.corruptFileBlock(1,"test.txt",0));
-        assert(files.readFile("test.txt",result) && result==content);
-        assert(store.lastRepairCount()==0); // final block is clean
-        assert(files.corruptFileBlock(2,"test.txt",4));
-        assert(files.corruptFileBlock(3,"test.txt",4));
-        assert(files.readFile("test.txt",result) && result==content);
-        assert(files.deleteFile("test.txt"));
-        assert(files.createFile("persistent.txt"));
-        assert(files.writeFile("persistent.txt","stored across restarts"));
+        CHECK(files.readFile("test.txt",result) && result==content);
+        CHECK(files.corruptFileBlock(1,"test.txt",0));
+        CHECK(files.readFile("test.txt",result) && result==content);
+        CHECK(store.lastRepairCount()==0); // final block is clean
+        CHECK(files.corruptFileBlock(2,"test.txt",4));
+        CHECK(files.corruptFileBlock(3,"test.txt",4));
+        CHECK(files.readFile("test.txt",result) && result==content);
+        CHECK(files.deleteFile("test.txt"));
+        CHECK(files.createFile("persistent.txt"));
+        CHECK(files.writeFile("persistent.txt","stored across restarts"));
     }
     {
         VirtualDisk a(p1),b(p2),c(p3);
-        assert(a.open());
+        CHECK(a.open());
         ReplicaStore store(a,b,c);
         FileSystem files(a,&store);
-        assert(files.mount() && store.initialize(true) && !store.isFresh());
+        CHECK(files.mount() && store.initialize(true) && !store.isFresh());
         std::string result;
-        assert(files.readFile("persistent.txt",result) && result=="stored across restarts");
-        assert(files.corruptFileBlock(1,"persistent.txt",0));
-        assert(files.corruptFileBlock(2,"persistent.txt",0));
-        assert(files.readFile("persistent.txt",result) && result=="stored across restarts");
-        assert(store.lastRepairCount()==2);
+        CHECK(files.readFile("persistent.txt",result) && result=="stored across restarts");
+        CHECK(files.corruptFileBlock(1,"persistent.txt",0));
+        CHECK(files.corruptFileBlock(2,"persistent.txt",0));
+        CHECK(files.readFile("persistent.txt",result) && result=="stored across restarts");
+        CHECK(store.lastRepairCount()==2);
     }
     fsys::remove_all(dir);
     std::cout<<"Phase 4 replication, recovery, indirect addressing and restart: PASSED\n";
