@@ -118,27 +118,67 @@ bool ReplicaStore::seed(std::uint16_t n, const Block& b) {
     if (!validBlock(n) || records_[n].valid) return false;
     return write(n,b);
 }
-bool ReplicaStore::read(std::uint16_t n, Block& out) {
-    lastRepairs_=0;
-    if (!hasRecord(n)) return false;
+unsigned ReplicaStore::countMask(unsigned mask) {
+    unsigned n=0;
+    for (unsigned i=0;i<3;++i) if (mask & (1u<<i)) ++n;
+    return n;
+}
+bool ReplicaStore::catalogHealthy() {
+    if (!ready_) return false;
+    Block a{}, b{};
+    return second_.readBlock(0,a) && third_.readBlock(0,b) &&
+           a==b && a==encodeCatalog();
+}
+ReplicaStore::BlockReport ReplicaStore::inspect(std::uint16_t n, bool repair, Block* output) {
+    BlockReport report;
+    report.logical=n;
+    if (!hasRecord(n)) return report;
+    report.hasChecksum=true;
     VirtualDisk* disks[3]={&primary_,&second_,&third_};
+    const std::uint16_t physical[3]={n,records_[n].physical2,records_[n].physical3};
     Block blocks[3]{};
-    bool good[3]{};
     int donor=-1;
     for (unsigned i=0;i<3;++i) {
-        const std::uint16_t physical=i==0?n:(i==1?records_[n].physical2:records_[n].physical3);
-        good[i]=disks[i]->readBlock(physical,blocks[i]) &&
-           crc32(blocks[i].data(),blocks[i].size())==records_[n].checksum;
-        if (good[i] && donor==-1) donor=static_cast<int>(i);
+        const unsigned bit=1u<<i;
+        if (!disks[i]->readBlock(physical[i],blocks[i])) report.ioErrorMask |= bit;
+        else if (crc32(blocks[i].data(),blocks[i].size())!=records_[n].checksum)
+            report.corruptMask |= bit;
+        else {
+            report.goodMask |= bit;
+            if (donor<0) donor=static_cast<int>(i);
+        }
     }
-    if (donor<0) { std::cerr<<"[CRC32] Block "<<n<<": no valid replica.\n"; return false; }
-    out=blocks[donor];
-    for (unsigned i=0;i<3;++i) if (!good[i]) {
-        const std::uint16_t physical=i==0?n:(i==1?records_[n].physical2:records_[n].physical3);
-        if (disks[i]->writeBlock(physical,out)) {
-            ++lastRepairs_;
-            std::cout<<"[Recovery] Repaired disk"<<(i+1)<<" block "<<n<<" using disk"<<(donor+1)<<".\n";
-        } else std::cerr<<"[Recovery] Could not repair disk"<<(i+1)<<" block "<<n<<".\n";
+    if (donor<0) return report;
+    if (output) *output=blocks[donor];
+    if (repair) {
+        for (unsigned i=0;i<3;++i) if (!(report.goodMask & (1u<<i))) {
+            Block verified{};
+            if (disks[i]->writeBlock(physical[i],blocks[donor]) &&
+                disks[i]->readBlock(physical[i],verified) && verified==blocks[donor]) {
+                report.repairedMask |= 1u<<i;
+                ++totalRepairs_;
+            } else report.repairFailedMask |= 1u<<i;
+        }
+    }
+    return report;
+}
+bool ReplicaStore::read(std::uint16_t n, Block& out) {
+    lastRepairs_=0;
+    if (!catalogHealthy()) {
+        std::cerr<<"[CRC32] Replica catalog invalid or divergent.\n";
+        return false;
+    }
+    const auto report=inspect(n,true,&out);
+    if (!report.hasChecksum || report.goodMask==0) {
+        std::cerr<<"[CRC32] Block "<<n<<": no checksum or no valid replica.\n";
+        return false;
+    }
+    lastRepairs_=countMask(report.repairedMask);
+    for (unsigned i=0;i<3;++i) {
+        if (report.repairedMask & (1u<<i))
+            std::cout<<"[Recovery] Repaired disk"<<(i+1)<<" block "<<n<<".\n";
+        if (report.repairFailedMask & (1u<<i))
+            std::cerr<<"[Recovery] Could not repair disk"<<(i+1)<<" block "<<n<<".\n";
     }
     return true;
 }

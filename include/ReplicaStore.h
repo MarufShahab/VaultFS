@@ -11,6 +11,20 @@
 class ReplicaStore {
 public:
     using Block = std::array<char, VirtualDisk::BLOCK_SIZE>;
+    struct BlockReport {
+        std::uint16_t logical = 0;
+        bool hasChecksum = false;
+        unsigned goodMask = 0;       // healthy at start, bit 0 = disk1
+        unsigned corruptMask = 0;    // readable but CRC32 mismatch
+        unsigned ioErrorMask = 0;    // read failure
+        unsigned repairedMask = 0;   // verified after writing
+        unsigned repairFailedMask = 0;
+    };
+    static unsigned countMask(unsigned mask);
+    static std::uint32_t crc32(const char* data, std::size_t count);
+    bool catalogHealthy();
+    BlockReport inspect(std::uint16_t logical, bool repair = false, Block* output = nullptr);
+    unsigned totalRepairCount() const { return totalRepairs_; }
     ReplicaStore(VirtualDisk& primary, VirtualDisk& second, VirtualDisk& third);
     bool initialize(bool allowCreate);
     bool isFresh() const { return fresh_; }
@@ -34,11 +48,11 @@ private:
     bool ready_ = false;
     bool fresh_ = false;
     unsigned lastRepairs_ = 0;
+    unsigned totalRepairs_ = 0;
     bool saveCatalog();
     bool loadCatalog();
     bool parseCatalog(const Block& bytes, std::array<Record, VirtualDisk::TOTAL_BLOCKS>& result) const;
     Block encodeCatalog() const;
-    static std::uint32_t crc32(const char* data, std::size_t count);
     static bool emptyDisk(VirtualDisk& disk);
     bool validBlock(std::uint16_t logical) const;
 };
